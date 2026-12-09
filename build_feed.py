@@ -30,23 +30,29 @@ def log(*a):
     print(*a, flush=True)
 
 
-def get_json(url, tries=3):
+class ApiError(Exception):
+    """Erreur d'API sans l'adresse appelée (elle contient la clé) : les journaux du dépôt sont publics."""
+
+    def __init__(self, service, code):
+        super().__init__(f'{service} a répondu {code}')
+        self.code = code
+
+
+def get_json(url, service, headers=None, tries=3):
     for i in range(tries):
         try:
-            req = urllib.request.Request(url, headers={'Accept': 'application/json', 'User-Agent': 'NovaIPTV-feed/1'})
-            with urllib.request.urlopen(req, timeout=30) as r:
+            h = {'Accept': 'application/json', 'User-Agent': 'NovaIPTV-feed/1', **(headers or {})}
+            with urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=30) as r:
                 return json.load(r)
         except urllib.error.HTTPError as e:
             if e.code == 429 and i + 1 < tries:
                 time.sleep(2 + 3 * i)
                 continue
-            if e.code in (401, 403):
-                raise
+            if e.code in (401, 403) or i + 1 == tries:
+                raise ApiError(service, e.code) from None
+        except Exception as e:
             if i + 1 == tries:
-                raise
-        except Exception:
-            if i + 1 == tries:
-                raise
+                raise ApiError(service, type(e).__name__) from None
             time.sleep(1 + i)
 
 
@@ -56,11 +62,7 @@ def tmdb(path, **q):
     if not bearer:
         params['api_key'] = TMDB_KEY
     url = f'https://api.themoviedb.org/3{path}?{urllib.parse.urlencode(params)}'
-    if bearer:
-        req = urllib.request.Request(url, headers={'Authorization': f'Bearer {TMDB_KEY}', 'Accept': 'application/json'})
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return json.load(r)
-    return get_json(url)
+    return get_json(url, 'TMDB', {'Authorization': f'Bearer {TMDB_KEY}'} if bearer else None)
 
 
 def movie_min(m):
@@ -115,7 +117,7 @@ def best_backdrop(mid):
 
 def omdb_scores(imdb_id):
     q = urllib.parse.urlencode({'i': imdb_id, 'apikey': OMDB_KEY})
-    j = get_json(f'https://www.omdbapi.com/?{q}')
+    j = get_json(f'https://www.omdbapi.com/?{q}', 'OMDb')
     if j.get('Response') == 'False':
         err = (j.get('Error') or '').lower()
         if 'limit' in err:
@@ -232,4 +234,7 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except ApiError as e:
+        sys.exit(f'Échec : {e}')
